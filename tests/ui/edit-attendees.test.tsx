@@ -31,6 +31,7 @@ vi.mock("@/ui/stores", async () => {
       }),
       resume: vi.fn().mockResolvedValue(undefined),
       suggestSubstitutes: vi.fn().mockReturnValue([]),
+      suggestSubstituteSet: vi.fn().mockReturnValue(new Map()),
     },
   };
 });
@@ -94,6 +95,17 @@ beforeEach(() => {
   resetEditAttendeesState();
   vi.mocked(sessionStore.changeAttendees).mockClear();
   vi.mocked(sessionStore.suggestSubstitutes).mockReset().mockReturnValue([]);
+  // 組み合わせの良し悪しは session-store のテストで見る。ここは「空いている候補を順に当てる」だけ。
+  vi.mocked(sessionStore.suggestSubstituteSet).mockReset().mockImplementation((outs, staying, fixed = new Map()) => {
+    const used = new Set(fixed.values());
+    const result = new Map<number, number>();
+    for (const out of outs) {
+      const ids = sessionStore.suggestSubstitutes(out, staying).map((r) => (r as { memberId: number }).memberId);
+      const id = ids.find((x) => !used.has(x));
+      if (id !== undefined) { used.add(id); result.set(out, id); }
+    }
+    return result;
+  });
   vi.mocked(offerRemainingRoundsNotify).mockClear();
   vi.mocked(rosterStore.load).mockClear();
   sessionStore.session.value = makeSession();
@@ -317,6 +329,8 @@ describe("EditAttendeesPage — 代役が2人いるとき", () => {
     await waitFor(() => expect(sessionStore.changeAttendees).toHaveBeenCalled());
     const arg = vi.mocked(sessionStore.changeAttendees).mock.calls[0]![0];
     expect(new Map(arg.currentSubstitutes)).toEqual(new Map([[1, 6], [2, 5]]));
+    // 手で選んだ人は固定として渡り、残りの人だけを決めてもらう
+    expect(vi.mocked(sessionStore.suggestSubstituteSet).mock.lastCall).toEqual([[1], [3, 4, 5, 6], new Map([[2, 5]])]);
     confirmSpy.mockRestore();
   });
 });

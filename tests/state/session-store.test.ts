@@ -1241,3 +1241,245 @@ describe("changeAttendees — Codex レビュー指摘の回帰", () => {
     expect(deps.matchLogRepo.add).toHaveBeenLastCalledWith(expect.objectContaining({ roundIndex: 4 }));
   });
 });
+
+// ---------------------------------------------------------------------------
+// 代役と「先に組んであるラウンド」のペア重複（2026-12-27、verify スキルで発見）
+// ---------------------------------------------------------------------------
+//
+// 代役はそれより前のラウンドのペアしか見ずに選ばれていたので、R5 に入れた人が
+// R6 に組んである相手と同じペアになった。休みの公平（出場の少ない人が先）は崩さず、
+// 出場が同じ人の中に重複しない人がいれば、必ずその人を選ぶ。
+
+type AnyRound = { courts: { teamA: unknown[]; teamB: unknown[] }[]; resters: unknown[] };
+const pairsOf = (round: AnyRound): string[] =>
+  round.courts
+    .flatMap((c) => [c.teamA, c.teamB] as Ref[][])
+    .filter((team) => team.length === 2)
+    .map((team) => team.map((r) => r.memberId).sort((a, b) => a - b).join(":"));
+const pairOf = (a: number, b: number) => [a, b].sort((x, y) => x - y).join(":");
+const mateOf = (round: AnyRound, id: number): number | undefined =>
+  (round.courts.flatMap((c) => [c.teamA, c.teamB]) as Ref[][])
+    .find((team) => team.some((r) => r.memberId === id))
+    ?.find((r) => r.memberId !== id)?.memberId;
+const playsBefore = (rounds: AnyRound[], i: number, id: number) =>
+  rounds.slice(0, i).filter((r) => onCourt(r).includes(id)).length;
+
+async function thirteenAtR4On(day: number) {
+  const store = createSessionStore(makeDeps());
+  await store.startNewSession({
+    ...baseInput,
+    memberIds: ids13,
+    date: new Date(Date.UTC(2026, 11, day)),
+    shuffleConfig: DEFAULT_SHUFFLE_CONFIG,
+  });
+  await store.generateRounds(6);
+  for (let i = 0; i < 3; i++) await store.nextRound();
+  return store;
+}
+
+describe("代役は先に組んであるラウンドのペアとも重ならない", () => {
+  it("先のラウンドの差し替え: 避けられる重複を作らない", async () => {
+    const avoidable: string[] = [];
+    let swaps = 0;
+    for (let day = 1; day <= 30; day++) {
+      for (const leaver of ids13) {
+        const store = await thirteenAtR4On(day);
+        const before = store.session.value!.rounds.map((r) => structuredClone(r));
+        await store.changeAttendees({ memberIds: ids13.filter((x) => x !== leaver) });
+        const after = store.session.value!.rounds;
+
+        for (let i = 4; i < 6; i++) {
+          const sub = onCourt(after[i]!).find((x) => !onCourt(before[i]!).includes(x));
+          if (sub === undefined) continue;
+          swaps += 1;
+          const mate = mateOf(after[i]!, sub)!;
+          // 前のラウンドは変更後、後のラウンドは選ぶ時点で組んであった形と比べる
+          const others = [...after.slice(0, i), ...before.slice(i + 1)].flatMap(pairsOf);
+          if (!others.includes(pairOf(sub, mate))) continue;
+          const plays = playsBefore(after, i, sub);
+          const better = restersOf(before[i]!).filter((x) =>
+            x !== leaver && x !== sub &&
+            playsBefore(after, i, x) === plays && !others.includes(pairOf(x, mate)));
+          if (better.length > 0) avoidable.push(`12/${day} ${leaver}が離脱 R${i + 1}: ${sub}・${mate}（${better.join(",")}なら避けられた）`);
+        }
+      }
+    }
+    expect(swaps).toBeGreaterThan(100); // 何も確かめずに通っていないこと
+    expect(avoidable).toEqual([]);
+  });
+
+  it("今のラウンドの代役: 一番手の候補は避けられる重複を作らない", async () => {
+    const avoidable: string[] = [];
+    for (let day = 1; day <= 30; day++) {
+      const store = await thirteenAtR4On(day);
+      const rounds = store.session.value!.rounds;
+      const others = rounds.filter((_, i) => i !== 3).flatMap(pairsOf);
+      for (const leaver of onCourt(rounds[3]!)) {
+        const mate = mateOf(rounds[3]!, leaver)!;
+        const ranked = store.suggestSubstitutes(leaver, ids13.filter((x) => x !== leaver))
+          .map((r) => (r as Ref).memberId);
+        const first = ranked[0]!;
+        if (!others.includes(pairOf(first, mate))) continue;
+        const better = ranked.filter((x) =>
+          playsBefore(rounds, 3, x) === playsBefore(rounds, 3, first) && !others.includes(pairOf(x, mate)));
+        if (better.length > 0) avoidable.push(`12/${day} ${leaver}の代役 ${first}・${mate}（${better.join(",")}なら避けられた）`);
+      }
+    }
+    expect(avoidable).toEqual([]);
+  });
+
+  it("一緒に帰る人との先のペア・対戦は数えない（その組み合わせはもう無くなる）", async () => {
+    for (let day = 1; day <= 30; day++) {
+      const store = await thirteenAtR4On(day);
+      const rounds = store.session.value!.rounds;
+      for (const leaver of onCourt(rounds[3]!)) {
+        const mate = mateOf(rounds[3]!, leaver)!;
+        const staying = ids13.filter((x) => x !== leaver && x !== mate);
+        // 先のラウンドから2人を先に消しておいても、候補の順は同じはず
+        const without = structuredClone(rounds);
+        for (const c of without.slice(4).flatMap((r) => r.courts)) {
+          c.teamA = c.teamA.filter((r) => staying.includes((r as Ref).memberId));
+          c.teamB = c.teamB.filter((r) => staying.includes((r as Ref).memberId));
+        }
+        const other = createSessionStore(makeDeps());
+        other.session.value = { ...store.session.value!, rounds: without };
+        expect(store.suggestSubstitutes(leaver, staying)).toEqual(other.suggestSubstitutes(leaver, staying));
+      }
+    }
+  });
+
+  it("同時に人が増えるときは先のラウンドを組み直すので、先のペアは数えない", async () => {
+    for (let day = 1; day <= 30; day++) {
+      const store = await thirteenAtR4On(day);
+      const rounds = store.session.value!.rounds;
+      for (const leaver of onCourt(rounds[3]!)) {
+        const staying = [...ids13.filter((x) => x !== leaver), 14];
+        const alone = createSessionStore(makeDeps());
+        alone.session.value = { ...store.session.value!, rounds: rounds.slice(0, 4) };
+        expect(store.suggestSubstitutes(leaver, staying)).toEqual(alone.suggestSubstitutes(leaver, staying));
+      }
+    }
+  });
+});
+
+describe("2人が同時に帰っても、避けられるペア重複を作らない", () => {
+  const twoOf = (ids: number[]) => ids.flatMap((a, i) => ids.slice(i + 1).map((b) => [a, b] as [number, number]));
+  /** ラウンドの leavers を inc に替えたときの、others と重なるペアの数。 */
+  const repeats = (round: AnyRound, leavers: number[], inc: number[], others: string[]) => {
+    const to = (id: number) => (leavers.includes(id) ? inc[leavers.indexOf(id)]! : id);
+    return pairsOf(round)
+      .map((p) => { const [a, b] = p.split(":").map(Number); return pairOf(to(a!), to(b!)); })
+      .filter((p) => others.includes(p)).length;
+  };
+  /** 同じ公平さ（出場数の合計が最小）で入れ替えられる組のうち、重複が一番少ない数。 */
+  const fewest = (round: AnyRound, leavers: number[], pool: number[], others: string[], plays: (id: number) => number) => {
+    const options = leavers.length === 1
+      ? pool.map((x) => [x])
+      : pool.flatMap((x) => pool.filter((y) => y !== x).map((y) => [x, y]));
+    const sum = (o: number[]) => o.reduce((n, x) => n + plays(x), 0);
+    const min = Math.min(...options.map(sum));
+    return Math.min(...options.filter((o) => sum(o) === min).map((o) => repeats(round, leavers, o, others)));
+  };
+  async function atR4(ids: number[], day: number) {
+    const store = createSessionStore(makeDeps());
+    await store.startNewSession({
+      ...baseInput, memberIds: ids, date: new Date(Date.UTC(2026, 11, day)), shuffleConfig: DEFAULT_SHUFFLE_CONFIG,
+    });
+    await store.generateRounds(6);
+    for (let i = 0; i < 3; i++) await store.nextRound();
+    return store;
+  }
+
+  it.each([11, 12, 13])("%i人: 今のラウンドの既定の代役", async (n) => {
+    const ids = ids13.slice(0, n);
+    const bad: string[] = [];
+    let checked = 0;
+    for (let day = 1; day <= 10; day++) {
+      const store = await atR4(ids, day);
+      const rounds = store.session.value!.rounds;
+      for (const pair of twoOf(onCourt(rounds[3]!))) {
+        const staying = ids.filter((x) => !pair.includes(x));
+        const subs = store.suggestSubstituteSet(pair, staying);
+        const inc = pair.map((x) => subs.get(x)!);
+        expect(new Set(inc).size).toBe(2);
+        // 帰る人が絡む先のペアは無くなるので数えない
+        const others = [
+          ...rounds.slice(0, 3).flatMap(pairsOf),
+          ...rounds.slice(4).flatMap(pairsOf).filter((p) => !p.split(":").some((x) => pair.includes(Number(x)))),
+        ];
+        const best = fewest(rounds[3]!, pair, restersOf(rounds[3]!), others, (x) => playsBefore(rounds, 3, x));
+        checked += 1;
+        if (repeats(rounds[3]!, pair, inc, others) > best) bad.push(`12/${day} ${pair.join("・")}`);
+      }
+    }
+    expect(checked).toBe(280);
+    expect(bad).toEqual([]);
+  });
+
+  it.each([11, 12, 13])("%i人: 先のラウンドの差し替え", async (n) => {
+    const ids = ids13.slice(0, n);
+    const bad: string[] = [];
+    let checked = 0;
+    for (let day = 1; day <= 10; day++) {
+      for (const pair of twoOf(ids)) {
+        const store = await atR4(ids, day);
+        const before = store.session.value!.rounds.map((r) => structuredClone(r));
+        const res = await store.changeAttendees({ memberIds: ids.filter((x) => !pair.includes(x)) });
+        if (res.futureMode !== "patched") continue;
+        const after = store.session.value!.rounds;
+        for (let i = 4; i < 6; i++) {
+          const gone = pair.filter((x) => onCourt(before[i]!).includes(x));
+          if (gone.length === 0) continue;
+          const others = [
+            ...after.slice(0, i).flatMap(pairsOf),
+            ...before.slice(i + 1).flatMap(pairsOf).filter((p) => !p.split(":").some((x) => pair.includes(Number(x)))),
+          ];
+          const pool = restersOf(before[i]!).filter((x) => !pair.includes(x));
+          const best = fewest(before[i]!, gone, pool, others, (x) => playsBefore(after, i, x));
+          checked += 1;
+          if (pairsOf(after[i]!).filter((p) => others.includes(p)).length > best) {
+            bad.push(`12/${day} ${pair.join("・")} R${i + 1}`);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(300);
+    expect(bad).toEqual([]);
+  });
+
+  it("手で選んだ代役は変えず、残りの人をそれに合わせて決める", async () => {
+    for (let day = 1; day <= 10; day++) {
+      const store = await atR4(ids13, day);
+      const rounds = store.session.value!.rounds;
+      for (const [a, b] of twoOf(onCourt(rounds[3]!))) {
+        const staying = ids13.filter((x) => x !== a && x !== b);
+        const pick = restersOf(rounds[3]!)[1]!;
+        const subs = store.suggestSubstituteSet([a, b], staying, new Map([[a, pick]]));
+        expect([...subs.keys()]).toEqual([b]); // 決めるのは残りの人だけ
+        const inc = subs.get(b)!;
+        expect(inc).not.toBe(pick);
+        const others = [
+          ...rounds.slice(0, 3).flatMap(pairsOf),
+          ...rounds.slice(4).flatMap(pairsOf).filter((p) => !p.split(":").some((x) => [a, b].includes(Number(x)))),
+        ];
+        const plays = (x: number) => playsBefore(rounds, 3, x);
+        const rest = restersOf(rounds[3]!).filter((x) => x !== pick);
+        const min = Math.min(...rest.map(plays));
+        const best = Math.min(...rest.filter((x) => plays(x) === min)
+          .map((x) => repeats(rounds[3]!, [a, b], [pick, x], others)));
+        expect(repeats(rounds[3]!, [a, b], [pick, inc], others)).toBe(best);
+      }
+    }
+  });
+
+  it("1人だけなら、候補の一番手と同じ人になる", async () => {
+    for (let day = 1; day <= 10; day++) {
+      const store = await atR4(ids13, day);
+      for (const id of onCourt(store.session.value!.rounds[3]!)) {
+        const staying = ids13.filter((x) => x !== id);
+        const first = store.suggestSubstitutes(id, staying)[0] as Ref;
+        expect(store.suggestSubstituteSet([id], staying)).toEqual(new Map([[id, first.memberId]]));
+      }
+    }
+  });
+});
