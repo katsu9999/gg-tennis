@@ -115,7 +115,7 @@ export function EditAttendeesPage() {
     );
   }
   /** その人の代役。手で選んだものを先に確保し、選んでいない人には残りから
-   *  既定値（勝敗未記録のコートなら一番手の候補）を当てる。同じ人を2人の代役には
+   *  既定値（勝敗未記録のコートだけ。何人かまとめて一番良い組）を当てる。同じ人を2人の代役には
    *  しない（手で選んだ同士が重なったら、先に並んでいる帰る人を優先）。 */
   function chosenSubs(): Map<number, number> {
     const out = new Map<number, number>();
@@ -128,18 +128,14 @@ export function EditAttendeesPage() {
         used.add(pick);
       }
     }
-    for (const id of leaversOnCourt) {
-      if (subChoice.value.has(id)) continue;
+    const undecided = leaversOnCourt.filter((id) => {
+      if (subChoice.value.has(id)) return false;
       const pos = findOnCourt(currentRound!, memberRef(id));
-      const court = currentRound!.courts.find((c) => c.number === pos?.courtNumber);
-      if (!court || court.winner !== "none") continue;
-      const first = (subOptions.get(id) ?? []).find((x) => !used.has(x));
-      if (first !== undefined) {
-        out.set(id, first);
-        used.add(first);
-      }
-    }
-    return out;
+      return currentRound!.courts.find((c) => c.number === pos?.courtNumber)?.winner === "none";
+    });
+    if (undecided.length === 0) return out;
+    const defaults = sessionStore.suggestSubstituteSet(undecided, staying, out);
+    return new Map([...out, ...defaults]);
   }
   const subs = chosenSubs();
   const nameOf = (id: number): string => {

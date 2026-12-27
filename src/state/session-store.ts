@@ -16,7 +16,14 @@ import {
   decayHistory,
 } from "@/engine/stats";
 import { mulberry32 } from "@/engine/rng";
-import { findOnCourt, rankSubstitutes, sameRef, substituteInRound } from "@/engine/substitute";
+import {
+  assignSubstitutes,
+  findOnCourt,
+  rankSubstitutes,
+  sameRef,
+  substituteInRound,
+  type SubstituteContext,
+} from "@/engine/substitute";
 import type { SessionRepository, SessionRow } from "@/data/session-repository";
 import type { HistoryRepository } from "@/data/history-repository";
 import type { MatchLogRepository } from "@/data/match-log-repository";
@@ -112,6 +119,13 @@ export interface SessionStore {
   /** 今のラウンドで `outMemberId` の代わりに入れる候補（良い順）。今のラウンドの
    *  休憩の人から、`staying` に残っている人だけ。 */
   suggestSubstitutes(outMemberId: number, staying: readonly number[]): AttendeeRef[];
+  /** 今のラウンドで同時に帰る `outMemberIds` の代役を、まとめて決める（帰る人 → 代わりの人）。
+   *  `fixed` は手で選んだ代役で、変えずに残りの人だけを決める。候補が足りない人は載らない。 */
+  suggestSubstituteSet(
+    outMemberIds: readonly number[],
+    staying: readonly number[],
+    fixed?: ReadonlyMap<number, number>,
+  ): Map<number, number>;
   goToPreviousRound(): void;
   recordWinner(courtNumber: number, winner: "A" | "B" | null): Promise<void>;
   endSession(): Promise<void>;
@@ -592,6 +606,26 @@ export function createSessionStore(deps: {
     }
   }
 
+  /** `base`（前のラウンドの統計）に、先に組んであるラウンド `later` のペア・対戦も足した
+   *  統計を返す（base は変えない）。代役を前のラウンドだけ見て選ぶと、先のラウンドに
+   *  組んである相手と同じペアができる（2026-12-27）。帰る人の枠はこれから別の人に
+   *  替わるので、帰る人が絡むペア・対戦は数えない。 */
+  function withLaterRounds(
+    base: SameSessionStats,
+    later: readonly Round[],
+    isLeaving: (r: AttendeeRef) => boolean,
+  ): SameSessionStats {
+    const ss: SameSessionStats = { partner: new Map(base.partner), opp: new Map(base.opp) };
+    const stays = (r: AttendeeRef) => !isLeaving(r);
+    for (const r of later) {
+      applyRoundToSameSession(
+        ss,
+        r.courts.map(c => ({ ...c, teamA: c.teamA.filter(stays), teamB: c.teamB.filter(stays) })),
+      );
+    }
+    return ss;
+  }
+
   /** 先に組んであったラウンドを順に積み直し、帰った人の枠だけ休憩の人で埋める。
    *  差し替えられる人がいないラウンド（休憩が足りない）に当たったら、そこから先は
    *  generateOneRound で組み直す。全部差し替えで済んだら true。 */
@@ -604,20 +638,22 @@ export function createSessionStore(deps: {
       : undefined;
     const total = s.rounds.length + future.length;
 
-    for (const original of future) {
+    for (const [i, original] of future.entries()) {
+      const stats = withLaterRounds(sameSession, future.slice(i + 1), isLeft);
       let r: Round | null = {
         ...original,
         index: s.rounds.length,
         resters: original.resters.filter(x => !isLeft(x)),
       };
-      for (const p of original.courts.flatMap(c => [...c.teamA, ...c.teamB])) {
-        if (!r || !isLeft(p)) continue;
-        const ranked = rankSubstitutes(r, p, r.resters, {
-          playCount: (x) => s.todayStats.get(refKey(x))?.play ?? 0,
-          sameSession,
-          genderOf,
-        });
-        r = ranked[0] ? substituteInRound(r, p, ranked[0], "none") : null;
+      const outs = original.courts.flatMap(c => [...c.teamA, ...c.teamB]).filter(isLeft);
+      const subs = assignSubstitutes(r, outs, r.resters, {
+        playCount: (x) => s.todayStats.get(refKey(x))?.play ?? 0,
+        sameSession: stats,
+        genderOf,
+      });
+      for (const [k, p] of outs.entries()) {
+        const sub = subs[k];
+        r = r && sub ? substituteInRound(r, p, sub, "none") : null;
       }
       if (!r) {
         while (s.rounds.length < total) generateOneRound(s);
@@ -629,15 +665,15 @@ export function createSessionStore(deps: {
     return true;
   }
 
-  function suggestSubstitutes(outMemberId: number, staying: readonly number[]): AttendeeRef[] {
+  /** 今のラウンドの代役を選ぶための材料（ラウンド・候補・統計）。 */
+  function currentSubstituteContext(
+    staying: readonly number[],
+  ): { round: Round; candidates: AttendeeRef[]; ctx: SubstituteContext } | null {
     const s = session.value;
-    if (!s) return [];
+    if (!s) return null;
     const anchor = attendeeAnchorIndex(s);
-    if (anchor < 0) return [];
-    const round = s.rounds[anchor];
-    if (!round) return [];
-    const out: AttendeeRef = { kind: "member", memberId: outMemberId };
-    if (!findOnCourt(round, out)) return [];
+    const round = anchor >= 0 ? s.rounds[anchor] : undefined;
+    if (!round) return null;
 
     // 今のラウンドより前に実際にやった分だけで数える（todayStats は先に組んだ分も含む）。
     const play = new Map<string, number>();
@@ -649,17 +685,51 @@ export function createSessionStore(deps: {
       applyRoundToSameSession(ss, r.courts);
     }
     const stay = new Set(staying);
+    // 先のラウンドは帰る人の枠だけ替えて残すので、そこのペアも避ける。人が増える
+    // （戻る）ときは先のラウンドを丸ごと組み直すので、今のペアは数えない。
+    const active = new Set(
+      s.attendees.flatMap(a => (a.ref.kind === "member" && !a.left ? [a.ref.memberId] : [])),
+    );
+    const futureIsKept = staying.every(id => active.has(id));
+    const stats = futureIsKept
+      ? withLaterRounds(ss, s.rounds.slice(anchor + 1), r => r.kind === "member" && !stay.has(r.memberId))
+      : ss;
     const candidates = round.resters.filter(r => r.kind !== "member" || stay.has(r.memberId))
       // 代役はゲスト不可（memberIds で受け渡すため）
       .filter(r => r.kind === "member");
     const genderOf = s.shuffleConfig.genderBalance
       ? (r: AttendeeRef): Gender => s.attendees.find(a => sameRef(a.ref, r))?.gender ?? "unknown"
       : undefined;
-    return rankSubstitutes(round, out, candidates, {
-      playCount: (r) => play.get(refKey(r)) ?? 0,
-      sameSession: ss,
-      genderOf,
-    });
+    return {
+      round,
+      candidates,
+      ctx: { playCount: (r) => play.get(refKey(r)) ?? 0, sameSession: stats, genderOf },
+    };
+  }
+
+  function suggestSubstitutes(outMemberId: number, staying: readonly number[]): AttendeeRef[] {
+    const c = currentSubstituteContext(staying);
+    if (!c) return [];
+    return rankSubstitutes(c.round, { kind: "member", memberId: outMemberId }, c.candidates, c.ctx);
+  }
+
+  function suggestSubstituteSet(
+    outMemberIds: readonly number[],
+    staying: readonly number[],
+    fixed: ReadonlyMap<number, number> = new Map(),
+  ): Map<number, number> {
+    const result = new Map<number, number>();
+    const c = currentSubstituteContext(staying);
+    if (!c) return result;
+    const member = (id: number): AttendeeRef => ({ kind: "member", memberId: id });
+    let round = c.round;
+    for (const [outId, inId] of fixed) {
+      round = substituteInRound(round, member(outId), member(inId), "none");
+    }
+    const outs = outMemberIds.filter(id => !fixed.has(id) && findOnCourt(round, member(id)));
+    const subs = assignSubstitutes(round, outs.map(member), c.candidates, c.ctx);
+    subs.forEach((r, i) => { if (r.kind === "member") result.set(outs[i]!, r.memberId); });
+    return result;
   }
 
   // ------------------------------------------------------------------
@@ -922,7 +992,7 @@ export function createSessionStore(deps: {
     session.value = s;
   }
 
-  return { session, generating, startNewSession, nextRound, generateRounds, changeAttendees, suggestSubstitutes, goToPreviousRound, recordWinner, endSession, endSessionAtCurrentRound, discardSession, resume };
+  return { session, generating, startNewSession, nextRound, generateRounds, changeAttendees, suggestSubstitutes, suggestSubstituteSet, goToPreviousRound, recordWinner, endSession, endSessionAtCurrentRound, discardSession, resume };
 }
 
 /** True when at least one court in any round has a recorded winner. Used by
