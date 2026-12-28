@@ -4,7 +4,7 @@ import type { AttendeeRef, Round } from "@/engine/models";
 
 const m = (id: number): AttendeeRef => ({ kind: "member", memberId: id });
 
-// 2026-11-21 R4 を模した形: COURT 2 = 容子(11)・前田(1) vs 草野(3)・まんぎょく(12)、B 勝ち。野原(9)は休憩。
+// 2026-11-21 R4 を模した形: COURT 2 = 選手11・選手01 vs 選手03・選手12（途中で帰った人）、B 勝ち。選手09は休憩。
 function night(): Round[] {
   return [
     { index: 0, courts: [], resters: [] },
