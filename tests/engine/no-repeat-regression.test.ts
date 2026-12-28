@@ -94,7 +94,7 @@ describe("same-session repeats are ranked, not priced", () => {
     // round, so 5 rounds demand 40 out of the 36 that exist for 9 players —
     // opponent repeats become unavoidable at exactly round 5, which is where
     // the search started paying for them with a repeated partnership
-    // (前田 & 翠川, rounds 4 and 5). Partner pairs only need 20 of 36, so zero
+    // (the same two players, rounds 4 and 5). Partner pairs only need 20 of 36, so zero
     // partner repeats is always reachable and the tie-break must never sell it.
     for (const seed of [1, 7, 42, 2026, 31337]) {
       const { partnerRepeats } = runNight(9, 2, 5, seed);

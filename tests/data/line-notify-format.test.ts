@@ -244,10 +244,10 @@ describe("multi-court booking", () => {
     court: "コート1・5・6",
     account: "GG Booker",
     slots: [
-      { court: "コート1", start: "11:00", end: "12:00", gatePin: "4630679" },
-      { court: "コート1", start: "12:00", end: "13:00", gatePin: "8964630" },
-      { court: "コート5", start: "11:00", end: "12:00", gatePin: "2883751" },
-      { court: "コート5", start: "12:00", end: "13:00", gatePin: "6107822" },
+      { court: "コート1", start: "11:00", end: "12:00", gatePin: "1111111" },
+      { court: "コート1", start: "12:00", end: "13:00", gatePin: "2222222" },
+      { court: "コート5", start: "11:00", end: "12:00", gatePin: "5555555" },
+      { court: "コート5", start: "12:00", end: "13:00", gatePin: "6666666" },
     ],
   });
 
@@ -263,8 +263,8 @@ describe("multi-court booking", () => {
     const text = formatBookingMessage(parseBookingPayload(multi())!);
     expect(text).toContain("【コート1】");
     expect(text).toContain("【コート5】");
-    expect(text).toContain("・11:00〜12:00：4630679");
-    expect(text).toContain("・11:00〜12:00：2883751");
+    expect(text).toContain("・11:00〜12:00：1111111");
+    expect(text).toContain("・11:00〜12:00：5555555");
     // コート1の見出しはコート5より先に出る
     expect(text.indexOf("【コート1】")).toBeLessThan(text.indexOf("【コート5】"));
   });
