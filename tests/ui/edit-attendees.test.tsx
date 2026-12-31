@@ -334,3 +334,100 @@ describe("EditAttendeesPage — 代役が2人いるとき", () => {
     confirmSpy.mockRestore();
   });
 });
+
+describe("EditAttendeesPage — 代役を選んだあとで参加者を変えたとき", () => {
+  const ref = (memberId: number) => ({ kind: "member" as const, memberId });
+  /** 7人1コート。コート: 2+3 vs 4+5。休憩: 1,6,7。 */
+  async function open(winner: "none" | "A" = "none") {
+    const extra = [6, 7].map((id): Member => ({ id, name: `選手${id}`, status: "active", gender: "male", createdAt: new Date() }));
+    rosterStore.all.value = [...rosterStore.all.value.filter((m) => m.id <= 5), ...extra];
+    const base = makeSession();
+    sessionStore.session.value = {
+      ...base,
+      attendees: [1, 2, 3, 4, 5, 6, 7].map((id, i) => ({ ref: ref(id), todayNumber: i + 1, isGuest: false })),
+      rounds: base.rounds.map((r) => ({
+        ...r,
+        courts: [{ ...r.courts[0]!, teamA: [ref(2), ref(3)], teamB: [ref(4), ref(5)], winner }],
+        resters: [ref(1), ref(6), ref(7)],
+      })),
+    };
+    vi.mocked(sessionStore.suggestSubstitutes).mockImplementation((_out, staying) =>
+      [1, 6, 7].filter((id) => staying.includes(id)).map(ref));
+    render(<EditAttendeesPage />);
+    await waitFor(() => expect(screen.getByTestId("edit-member-7").style.background).toContain("--ink"));
+  }
+  const toggle = (id: number) => fireEvent.click(screen.getByTestId(`edit-member-${id}`));
+  const pick = (out: number, sub: number | "") =>
+    fireEvent.change(screen.getByTestId(`sub-select-${out}`), { target: { value: String(sub) } });
+  const shown = (out: number) => (screen.getByTestId(`sub-select-${out}`) as HTMLSelectElement).value;
+  /** 反映して、送った代役が画面の表示と同じことを確かめる。 */
+  async function sentSubs(): Promise<Record<string, number>> {
+    const onScreen = Object.fromEntries(
+      [...document.querySelectorAll<HTMLSelectElement>('[data-testid^="sub-select-"]')].flatMap((el) => {
+        expect(el.selectedIndex).toBeGreaterThanOrEqual(0); // 空白の欄を残さない
+        return el.value === "" ? [] : [[el.dataset.testid!.replace("sub-select-", ""), Number(el.value)]];
+      }),
+    );
+    const confirmSpy = vi.spyOn(appDialog, "confirm").mockResolvedValue(true);
+    fireEvent.click(screen.getByTestId("apply-attendees-btn"));
+    await waitFor(() => expect(sessionStore.changeAttendees).toHaveBeenCalled());
+    confirmSpy.mockRestore();
+    const arg = vi.mocked(sessionStore.changeAttendees).mock.calls[0]![0];
+    const sent = Object.fromEntries(arg.currentSubstitutes ?? new Map<number, number>());
+    expect(sent).toEqual(onScreen);
+    return sent;
+  }
+
+  it("2人の手動選択が同じ人に重なったら、後から選んだ方を残し、もう一方は既定に戻す", async () => {
+    await open();
+    toggle(2);
+    pick(2, 1);
+    toggle(2); // 2番を戻す
+    toggle(3);
+    pick(3, 1);
+    toggle(2); // もう一度外す
+    expect(shown(3)).toBe("1");
+    expect(shown(2)).toBe("6");
+    expect(await sentSubs()).toEqual({ 2: 6, 3: 1 });
+  });
+
+  it("手で選んだ代役も帰ることになったら、既定の代役を当て直す", async () => {
+    await open();
+    toggle(2);
+    pick(2, 7);
+    toggle(7);
+    expect(shown(2)).toBe("1");
+    expect(await sentSubs()).toEqual({ 2: 1 });
+  });
+
+  it("外した代役を戻したら、手で選んだとおりに戻る", async () => {
+    await open();
+    toggle(2);
+    pick(2, 7);
+    toggle(7);
+    toggle(7);
+    expect(shown(2)).toBe("7");
+    expect(await sentSubs()).toEqual({ 2: 7 });
+  });
+
+  it("本人が選んだ「代わりなし」は、休憩の人を外しても、別の人の代役を選んでもそのまま", async () => {
+    await open();
+    toggle(2);
+    pick(2, "");
+    toggle(3);
+    pick(3, 6);
+    toggle(1);
+    expect(shown(2)).toBe("");
+    expect(shown(3)).toBe("6");
+    expect(await sentSubs()).toEqual({ 3: 6 });
+  });
+
+  it("勝敗を付けたコートの既定は「代わりなし」なので、選んだ人がいなくなったらそれに戻る", async () => {
+    await open("A");
+    toggle(2);
+    pick(2, 7);
+    toggle(7);
+    expect(shown(2)).toBe("");
+    expect(await sentSubs()).toEqual({});
+  });
+});

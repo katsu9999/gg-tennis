@@ -1483,3 +1483,111 @@ describe("2人が同時に帰っても、避けられるペア重複を作らな
     }
   });
 });
+
+describe("休憩の人が帰る人より少ないとき、どの枠を埋めるかも比べる", () => {
+  const refs = (ids: number[]) => ids.map((memberId) => ({ kind: "member" as const, memberId }));
+  const round = (index: number, a: number[], b: number[], rest: number[]) => ({
+    index,
+    courts: [{ number: 1, type: "doubles" as const, teamA: refs(a), teamB: refs(b), winner: "none" as const }],
+    resters: refs(rest),
+  });
+  /** 1コートの夜を、決まった組み合わせで作る。最後のラウンドを表示中にする。 */
+  async function nightOf(ids: number[], rounds: ReturnType<typeof round>[], females: number[] | null = null) {
+    const store = createSessionStore(makeDeps());
+    await store.startNewSession({
+      ...baseInput,
+      courtCount: 1,
+      memberIds: ids,
+      memberGenders: new Map(ids.map((id) => [id, females?.includes(id) ? "female" : "male"])),
+      shuffleConfig: { ...DEFAULT_SHUFFLE_CONFIG, genderBalance: females !== null },
+    });
+    store.session.value = { ...store.session.value!, rounds, currentRoundIndex: rounds.length - 1 };
+    return store;
+  }
+
+  it("先に並ぶ人の枠だとペアが重なるなら、別の人の枠に入れる", async () => {
+    const store = await nightOf([1, 2, 3, 4, 5], [
+      round(0, [2, 5], [3, 4], [1]),
+      round(1, [1, 2], [3, 4], [5]),
+    ]);
+    expect(store.suggestSubstituteSet([1, 3], [2, 4, 5])).toEqual(new Map([[3, 5]]));
+  });
+
+  it("入れ替えずに残るペアが前にもあったことは、枠選びに影響しない", async () => {
+    // 1+2 は R1 でも組んだ。1の枠に5を入れれば 1+2 は消えるが、2+5 が新しく重なる。
+    const store = await nightOf([1, 2, 3, 4, 5], [
+      round(0, [1, 2], [3, 5], [4]),
+      round(1, [2, 5], [1, 3], [4]),
+      round(2, [1, 2], [3, 4], [5]),
+    ]);
+    expect(store.suggestSubstituteSet([1, 3], [2, 4, 5])).toEqual(new Map([[3, 5]]));
+  });
+
+  it("男女バランスがONなら、ペアの重複より先に、同じ性別の人の枠を選ぶ", async () => {
+    const rounds = [round(0, [4, 5], [2, 3], [1]), round(1, [1, 2], [3, 4], [5])];
+    const on = await nightOf([1, 2, 3, 4, 5], rounds, [3, 5]);
+    expect(on.suggestSubstituteSet([1, 3], [2, 4, 5])).toEqual(new Map([[3, 5]]));
+    const off = await nightOf([1, 2, 3, 4, 5], rounds);
+    expect(off.suggestSubstituteSet([1, 3], [2, 4, 5])).toEqual(new Map([[1, 5]]));
+  });
+
+  it("手で選んだ代役が、代わりなしで残る人と重なるなら、その人の枠を埋める", async () => {
+    // 1の代役に6を選んだ。2+6 は前に組んだので、残る5は2の枠に入れれば重ならない。
+    const store = await nightOf([1, 2, 3, 4, 5, 6], [
+      round(0, [2, 6], [3, 4], [1, 5]),
+      round(1, [1, 2], [3, 4], [5, 6]),
+    ]);
+    expect(store.suggestSubstituteSet([1, 3, 2], [4, 5, 6], new Map([[1, 6]]))).toEqual(new Map([[2, 5]]));
+  });
+
+  it("差が無ければ、先に並ぶ人の枠から埋める", async () => {
+    const store = await nightOf([1, 2, 3, 4, 5], [round(0, [1, 2], [3, 4], [5])]);
+    expect(store.suggestSubstituteSet([1, 3], [2, 4, 5])).toEqual(new Map([[1, 5]]));
+  });
+
+  it("候補がいなければ誰も入れない", async () => {
+    const store = await nightOf([1, 2, 3, 4], [round(0, [1, 2], [3, 4], [])]);
+    expect(store.suggestSubstituteSet([1, 3], [2, 4])).toEqual(new Map());
+  });
+
+  it("総当たり: 新しくできるペアの重複が、どの枠の選び方より少ない（10人・3人が離脱）", async () => {
+    const ids = ids13.slice(0, 10);
+    const bad: string[] = [];
+    let checked = 0;
+    for (let day = 1; day <= 10; day++) {
+      const store = createSessionStore(makeDeps());
+      await store.startNewSession({
+        ...baseInput, memberIds: ids, date: new Date(Date.UTC(2026, 11, day)), shuffleConfig: DEFAULT_SHUFFLE_CONFIG,
+      });
+      await store.generateRounds(6);
+      for (let i = 0; i < 3; i++) await store.nextRound();
+      const rounds = store.session.value!.rounds;
+      const now = rounds[3]!;
+      const pool = restersOf(now);
+      expect(pool).toHaveLength(2);
+      const court = onCourt(now);
+      const threes = court.flatMap((a, i) => court.slice(i + 1).flatMap((b, j) =>
+        court.slice(i + j + 2).map((c) => [a, b, c])));
+      for (const outs of threes) {
+        const others = [
+          ...rounds.slice(0, 3).flatMap(pairsOf),
+          ...rounds.slice(4).flatMap(pairsOf).filter((p) => !p.split(":").some((x) => outs.includes(Number(x)))),
+        ];
+        const fresh = (subs: Map<number, number>) =>
+          pairsOf(now)
+            .map((p) => p.split(":").map((x) => subs.get(Number(x)) ?? Number(x)))
+            .filter((p) => p.some((x) => pool.includes(x)))
+            .filter(([x, y]) => others.includes(pairOf(x!, y!))).length;
+        const subs = store.suggestSubstituteSet(outs, ids.filter((x) => !outs.includes(x)));
+        expect(subs.size).toBe(2);
+        expect(new Set(subs.values()).size).toBe(2);
+        const best = Math.min(...outs.flatMap((x) => outs.filter((y) => y !== x)
+          .map((y) => fresh(new Map([[x, pool[0]!], [y, pool[1]!]])))));
+        checked += 1;
+        if (fresh(subs) > best) bad.push(`12/${day} ${outs.join("・")}`);
+      }
+    }
+    expect(checked).toBe(560);
+    expect(bad).toEqual([]);
+  });
+});

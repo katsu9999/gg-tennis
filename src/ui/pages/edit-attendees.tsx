@@ -15,8 +15,9 @@ const selected = signal<Set<number>>(new Set());
 const ready = signal(false);
 const submitting = signal(false);
 const error = signal<string | null>(null);
-/** 今のラウンドの途中で帰る人 → 代わりに入る人（null = 代わりなし）。
- *  選んでいない人は既定値（勝敗未記録のコートなら一番手の候補）を使う。 */
+/** 今のラウンドの途中で帰る人 → 手で選んだ代わりの人（null = 代わりなし）。
+ *  同じ人は1人分にしか入れない（chooseSub）。選んでいない人、選んだ人が候補から
+ *  いなくなった人は、既定値（勝敗未記録のコートなら一番良い組）を使う。 */
 const subChoice = signal<Map<number, number | null>>(new Map());
 
 /** Test helper — resets module-scoped UI state. */
@@ -37,6 +38,13 @@ function toggle(id: number): void {
   if (next.has(id)) next.delete(id);
   else next.add(id);
   selected.value = next;
+}
+
+/** 代役を手で選ぶ。同じ人を別の人の代役に選んであったら、そちらは既定値に戻す。
+ *  画面に欄が出ていない人（いったん戻した人）の分も消さないと、また外したときに重なる。 */
+function chooseSub(outId: number, inId: number | null): void {
+  const others = [...subChoice.value].filter(([id, v]) => id !== outId && (v === null || v !== inId));
+  subChoice.value = new Map([...others, [outId, inId]]);
 }
 
 export function EditAttendeesPage() {
@@ -114,28 +122,22 @@ export function EditAttendeesPage() {
         .filter((x): x is number => x !== null),
     );
   }
-  /** その人の代役。手で選んだものを先に確保し、選んでいない人には残りから
-   *  既定値（勝敗未記録のコートだけ。何人かまとめて一番良い組）を当てる。同じ人を2人の代役には
-   *  しない（手で選んだ同士が重なったら、先に並んでいる帰る人を優先）。 */
+  /** 手で選んだ代役のうち、今も候補にいる人だけ。欄の表示・選択肢・送る内容はすべてこれを元にする。 */
+  const pickedSubs = new Map<number, number>();
+  for (const id of leaversOnCourt) {
+    const pick = subChoice.value.get(id);
+    if (pick != null && subOptions.get(id)!.includes(pick)) pickedSubs.set(id, pick);
+  }
+  /** 手で選んだものに、選んでいない人の既定値（勝敗未記録のコートだけ。何人かまとめて
+   *  一番良い組）を足す。本人が「代わりなし」を選んだ人には当てない。 */
   function chosenSubs(): Map<number, number> {
-    const out = new Map<number, number>();
-    const used = new Set<number>();
-    for (const id of leaversOnCourt) {
-      const pick = subChoice.value.get(id);
-      if (pick === undefined || pick === null) continue;
-      if (!used.has(pick) && (subOptions.get(id) ?? []).includes(pick)) {
-        out.set(id, pick);
-        used.add(pick);
-      }
-    }
     const undecided = leaversOnCourt.filter((id) => {
-      if (subChoice.value.has(id)) return false;
+      if (pickedSubs.has(id) || subChoice.value.get(id) === null) return false;
       const pos = findOnCourt(currentRound!, memberRef(id));
       return currentRound!.courts.find((c) => c.number === pos?.courtNumber)?.winner === "none";
     });
-    if (undecided.length === 0) return out;
-    const defaults = sessionStore.suggestSubstituteSet(undecided, staying, out);
-    return new Map([...out, ...defaults]);
+    if (undecided.length === 0) return pickedSubs;
+    return new Map([...pickedSubs, ...sessionStore.suggestSubstituteSet(undecided, staying, pickedSubs)]);
   }
   const subs = chosenSubs();
   const nameOf = (id: number): string => {
@@ -240,17 +242,14 @@ export function EditAttendeesPage() {
                 value={String(subs.get(id) ?? "")}
                 onChange={(e) => {
                   const v = (e.currentTarget as HTMLSelectElement).value;
-                  const next = new Map(subChoice.value);
-                  next.set(id, v === "" ? null : Number(v));
-                  subChoice.value = next;
+                  chooseSub(id, v === "" ? null : Number(v));
                 }}
                 style={{ display: "block", width: "100%", marginTop: 4, padding: 8, fontSize: 15 }}
               >
                 <option value="">{t.editAttendees.subsNone}</option>
                 {(subOptions.get(id) ?? [])
                   // 他の帰る人の代役に「手で」選ばれた人は選べない（既定値は譲れるので出す）
-                  .filter((cand) => ![...subChoice.value].some(([other, v]) =>
-                    other !== id && v === cand && leaversOnCourt.includes(other)))
+                  .filter((cand) => ![...pickedSubs].some(([other, v]) => other !== id && v === cand))
                   .map((cand) => (
                     <option key={cand} value={String(cand)}>{nameOf(cand)}</option>
                   ))}

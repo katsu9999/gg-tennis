@@ -18,7 +18,6 @@ import {
 import { mulberry32 } from "@/engine/rng";
 import {
   assignSubstitutes,
-  findOnCourt,
   rankSubstitutes,
   sameRef,
   substituteInRound,
@@ -120,7 +119,8 @@ export interface SessionStore {
    *  休憩の人から、`staying` に残っている人だけ。 */
   suggestSubstitutes(outMemberId: number, staying: readonly number[]): AttendeeRef[];
   /** 今のラウンドで同時に帰る `outMemberIds` の代役を、まとめて決める（帰る人 → 代わりの人）。
-   *  `fixed` は手で選んだ代役で、変えずに残りの人だけを決める。候補が足りない人は載らない。 */
+   *  `fixed` は手で選んだ代役で、変えずに残りの人だけを決める。候補が足りなければ、
+   *  一番良い形になる枠だけを埋める（載らない人は代わりなし）。 */
   suggestSubstituteSet(
     outMemberIds: readonly number[],
     staying: readonly number[],
@@ -640,7 +640,7 @@ export function createSessionStore(deps: {
 
     for (const [i, original] of future.entries()) {
       const stats = withLaterRounds(sameSession, future.slice(i + 1), isLeft);
-      let r: Round | null = {
+      let r: Round = {
         ...original,
         index: s.rounds.length,
         resters: original.resters.filter(x => !isLeft(x)),
@@ -651,14 +651,11 @@ export function createSessionStore(deps: {
         sameSession: stats,
         genderOf,
       });
-      for (const [k, p] of outs.entries()) {
-        const sub = subs[k];
-        r = r && sub ? substituteInRound(r, p, sub, "none") : null;
-      }
-      if (!r) {
+      if (subs.length < outs.length) {
         while (s.rounds.length < total) generateOneRound(s);
         return false;
       }
+      for (const { out, incoming } of subs) r = substituteInRound(r, out, incoming, "none");
       applyPlayedRound(s, r);
       s.rounds.push(r);
     }
@@ -726,9 +723,10 @@ export function createSessionStore(deps: {
     for (const [outId, inId] of fixed) {
       round = substituteInRound(round, member(outId), member(inId), "none");
     }
-    const outs = outMemberIds.filter(id => !fixed.has(id) && findOnCourt(round, member(id)));
-    const subs = assignSubstitutes(round, outs.map(member), c.candidates, c.ctx);
-    subs.forEach((r, i) => { if (r.kind === "member") result.set(outs[i]!, r.memberId); });
+    const outs = outMemberIds.filter(id => !fixed.has(id)).map(member);
+    for (const { out, incoming } of assignSubstitutes(round, outs, c.candidates, c.ctx)) {
+      if (out.kind === "member" && incoming.kind === "member") result.set(out.memberId, incoming.memberId);
+    }
     return result;
   }
 
