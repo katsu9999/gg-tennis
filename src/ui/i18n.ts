@@ -325,6 +325,11 @@ export const ja = {
     loading: "読み込み中…",
     noData: "データがありません。",
     noMatches: "まだ試合データがありません。",
+    eloRule: (n: number) => `順位が付くのは${n}試合以上の人です（最も多く試合した人の4分の1が基準）。`,
+    noRanked: "規定の試合数に届いた人がまだいません。",
+    unrankedTitle: "参考（規定の試合数に届いていない人）",
+    remaining: (n: number) => `あと${n}試合`,
+    pairRule: "3試合以上のペアが対象です。試合数が少ない全勝が上に来すぎないよう、どのペアにも3勝3敗を足した勝率（太字）で並べています。",
     pairJoin: " ＆ ",
     noPairs: "最低3試合のペアがまだいません。",
     attendanceCount: (n: number) => `${n}回`,
@@ -436,6 +441,8 @@ export const ja = {
         title: "6. ランキング",
         items: [
           "シーズンごとに、個人（Elo）・ペア（3試合以上）・参加回数の3種類を見られます。",
+          "個人の順位は、最も多く試合した人の4分の1以上（端数は切り上げ、最低3試合）の試合に出た人に付きます。例：最多が81試合なら21試合以上。届いていない人は「参考」に、あと何試合かと一緒に出ます。",
+          "ペアは、どのペアにも3勝3敗を足した勝率で並べます。例：3勝0敗は67、5勝0敗は73。同点なら試合数の多いペアが上です。",
         ],
       },
       {
@@ -778,6 +785,11 @@ export const en: Strings = {
     loading: "Loading…",
     noData: "No data.",
     noMatches: "No match data yet.",
+    eloRule: (n: number) => `You need at least ${n} matches to be ranked (a quarter of the most matches anyone has played).`,
+    noRanked: "Nobody has played enough matches to be ranked yet.",
+    unrankedTitle: "Not ranked yet (too few matches)",
+    remaining: (n: number) => `${n} more to go`,
+    pairRule: "Pairs with 3+ matches. So that a few quick wins don't top the list, pairs are sorted by win rate after adding 3 wins and 3 losses to everyone (bold number).",
     pairJoin: " & ",
     noPairs: "No pairs with at least 3 matches yet.",
     attendanceCount: (n: number) => `${n} ${n === 1 ? "session" : "sessions"}`,
@@ -889,6 +901,8 @@ export const en: Strings = {
         title: "6. Rankings",
         items: [
           "For each season: Individual (Elo), Pairs (3+ matches together) and Attendance.",
+          "To be ranked individually you need at least a quarter of the most matches anyone has played (rounded up, minimum 3). Example: if the most is 81, you need 21. Everyone else is listed below without a rank, with how many more they need.",
+          "Pairs are sorted by win rate after adding 3 wins and 3 losses to every pair. Example: 3–0 scores 67, 5–0 scores 73. Ties go to the pair with more matches.",
         ],
       },
       {
