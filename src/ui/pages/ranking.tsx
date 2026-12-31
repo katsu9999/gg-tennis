@@ -3,6 +3,7 @@ import { useEffect } from "preact/hooks";
 import { rankingStore, rosterStore } from "@/ui/stores";
 import { linkTo } from "@/ui/router";
 import { t } from "@/ui/i18n";
+import { individualStandings, pairStandings } from "@/engine/ranking";
 
 type Tab = "elo" | "pair" | "attendance";
 
@@ -34,6 +35,14 @@ const yearBtnStyle = (disabled?: boolean) => ({
   opacity: disabled ? 0.4 : 1,
 });
 
+const rowStyle = (last: boolean) => ({
+  display: "flex",
+  justifyContent: "space-between",
+  gap: 8,
+  padding: "6px 0",
+  borderBottom: last ? "none" : "1px solid var(--line)",
+});
+
 export function RankingPage() {
   useEffect(() => {
     void rosterStore.load();
@@ -44,6 +53,8 @@ export function RankingPage() {
   const year = rankingStore.year.value;
   const thisYear = new Date().getUTCFullYear();
   const byMemberId = new Map(rosterStore.all.value.map((m) => [m.id, m.name] as const));
+  const nameOf = (id: number) => byMemberId.get(id) ?? `#${id}`;
+  const individual = r ? individualStandings(r) : null;
 
   return (
     <main style={{ maxWidth: 720, margin: "0 auto", padding: 20 }}>
@@ -92,49 +103,68 @@ export function RankingPage() {
         <p class="muted">{t.ranking.noData}</p>
       )}
 
-      {r && tab.value === "elo" && (
-        <ol class="card" data-testid="ranking-elo">
-          {[...r.elo.entries()].sort((a, b) => b[1] - a[1]).map(([id, score], i) => {
-            const rec = r.record.get(id) ?? { win: 0, loss: 0 };
-            return (
-              <li key={id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: i < r.elo.size - 1 ? "1px solid var(--line)" : "none" }}>
-                <span><strong>{i + 1}.</strong> {byMemberId.get(id) ?? `#${id}`}</span>
+      {r && individual && tab.value === "elo" && (
+        <>
+          {r.elo.size > 0 && (
+            <p class="muted" data-testid="ranking-elo-rule" style={{ fontSize: 13, margin: "0 0 8px" }}>
+              {t.ranking.eloRule(individual.requiredMatches)}
+            </p>
+          )}
+          <ol class="card" data-testid="ranking-elo">
+            {individual.ranked.map((s, i, arr) => (
+              <li key={s.id} style={rowStyle(i === arr.length - 1)}>
+                <span><strong>{i + 1}.</strong> {nameOf(s.id)}</span>
                 <span>
-                  <strong>{Math.round(score)}</strong>
-                  <span class="muted" style={{ marginLeft: 8, fontSize: 13 }}>({rec.win}–{rec.loss})</span>
+                  <strong>{Math.round(s.elo)}</strong>
+                  <span class="muted" style={{ marginLeft: 8, fontSize: 13 }}>({s.win}–{s.loss})</span>
                 </span>
               </li>
-            );
-          })}
-          {r.elo.size === 0 && <li class="muted">{t.ranking.noMatches}</li>}
-        </ol>
+            ))}
+            {r.elo.size === 0 && <li class="muted">{t.ranking.noMatches}</li>}
+            {r.elo.size > 0 && individual.ranked.length === 0 && <li class="muted">{t.ranking.noRanked}</li>}
+          </ol>
+          {individual.unranked.length > 0 && (
+            <>
+              <h3 style={{ fontSize: 15, margin: "20px 0 8px" }}>{t.ranking.unrankedTitle}</h3>
+              <ul class="card" data-testid="ranking-elo-unranked">
+                {individual.unranked.map((s, i, arr) => (
+                  <li key={s.id} style={rowStyle(i === arr.length - 1)}>
+                    <span>{nameOf(s.id)}</span>
+                    <span class="muted" style={{ fontSize: 13 }}>
+                      {Math.round(s.elo)} ({s.win}–{s.loss}) · {t.ranking.remaining(s.remaining)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
       )}
 
       {r && tab.value === "pair" && (
-        <ol class="card" data-testid="ranking-pair">
-          {[...r.pair.entries()]
-            .sort((a, b) => {
-              const aRate = a[1].win / (a[1].win + a[1].loss);
-              const bRate = b[1].win / (b[1].win + b[1].loss);
-              return bRate - aRate;
-            })
-            .map(([key, p], i, arr) => {
-              const [aIdStr, bIdStr] = key.split(":");
-              const aId = parseInt(aIdStr!, 10);
-              const bId = parseInt(bIdStr!, 10);
+        <>
+          {r.pair.size > 0 && (
+            <p class="muted" data-testid="ranking-pair-rule" style={{ fontSize: 13, margin: "0 0 8px" }}>
+              {t.ranking.pairRule}
+            </p>
+          )}
+          <ol class="card" data-testid="ranking-pair">
+            {pairStandings(r.pair).map((p, i, arr) => {
+              const [aIdStr, bIdStr] = p.key.split(":");
               const rate = Math.round((100 * p.win) / (p.win + p.loss));
               return (
-                <li key={key} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: i < arr.length - 1 ? "1px solid var(--line)" : "none" }}>
-                  <span><strong>{i + 1}.</strong> {byMemberId.get(aId) ?? `#${aId}`}{t.ranking.pairJoin}{byMemberId.get(bId) ?? `#${bId}`}</span>
-                  <span>
-                    <strong>{rate}%</strong>
-                    <span class="muted" style={{ marginLeft: 8, fontSize: 13 }}>({p.win}–{p.loss})</span>
+                <li key={p.key} style={rowStyle(i === arr.length - 1)}>
+                  <span><strong>{i + 1}.</strong> {nameOf(parseInt(aIdStr!, 10))}{t.ranking.pairJoin}{nameOf(parseInt(bIdStr!, 10))}</span>
+                  <span style={{ whiteSpace: "nowrap" }}>
+                    <strong>{Math.round(100 * p.score)}</strong>
+                    <span class="muted" style={{ marginLeft: 8, fontSize: 13 }}>({p.win}–{p.loss} · {rate}%)</span>
                   </span>
                 </li>
               );
             })}
-          {r.pair.size === 0 && <li class="muted">{t.ranking.noPairs}</li>}
-        </ol>
+            {r.pair.size === 0 && <li class="muted">{t.ranking.noPairs}</li>}
+          </ol>
+        </>
       )}
 
       {r && tab.value === "attendance" && (

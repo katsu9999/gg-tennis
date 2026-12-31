@@ -5,7 +5,13 @@ export const ELO_INITIAL = 1500;
 export const ELO_K = 24;
 export const ELO_K_PROVISIONAL = 40;
 export const PROVISIONAL_MATCHES = 10;
-export const PAIR_MIN_MATCHES = 2;
+export const PAIR_MIN_MATCHES = 3;
+/** 個人の規定試合数 = そのシーズンで最も多く試合した人の 1/4（切り上げ）。 */
+export const QUALIFY_FRACTION = 1 / 4;
+export const QUALIFY_FLOOR = 3;
+/** ペアの評価では、どのペアにも 3勝3敗 を足して計算する。 */
+export const PAIR_PRIOR_WINS = 3;
+export const PAIR_PRIOR_LOSSES = 3;
 
 export interface SeasonWindow {
   from: Date;
@@ -108,4 +114,65 @@ export function computeRankings(
   }
 
   return { elo, record, pair, attendance: attMap };
+}
+
+export interface IndividualStanding {
+  id: MemberId;
+  elo: number;
+  win: number;
+  loss: number;
+  /** 規定試合数まであと何試合か（規定に届いていれば 0）。 */
+  remaining: number;
+}
+
+export interface IndividualStandings {
+  requiredMatches: number;
+  /** 規定試合数に届いた人。Elo の高い順。 */
+  ranked: IndividualStanding[];
+  /** 届いていない人（順位なし）。Elo の高い順。 */
+  unranked: IndividualStanding[];
+}
+
+/**
+ * 少ない試合数で勝ったまま休む「勝ち逃げ」を防ぐため、規定試合数に届いた人だけに
+ * 順位を付ける。規定は最多試合数に比例するので、シーズンが進むと一緒に上がる。
+ */
+export function individualStandings(stats: Pick<RankingStats, "elo" | "record">): IndividualStandings {
+  const played = (id: MemberId) => {
+    const r = stats.record.get(id);
+    return r ? r.win + r.loss : 0;
+  };
+  const most = Math.max(0, ...[...stats.elo.keys()].map(played));
+  const requiredMatches = Math.max(QUALIFY_FLOOR, Math.ceil(most * QUALIFY_FRACTION));
+  const all = [...stats.elo.entries()]
+    .map(([id, elo]): IndividualStanding => {
+      const r = stats.record.get(id) ?? { win: 0, loss: 0 };
+      return { id, elo, win: r.win, loss: r.loss, remaining: Math.max(0, requiredMatches - played(id)) };
+    })
+    .sort((a, b) => b.elo - a.elo);
+  return {
+    requiredMatches,
+    ranked: all.filter((s) => s.remaining === 0),
+    unranked: all.filter((s) => s.remaining > 0),
+  };
+}
+
+export interface PairStanding {
+  key: string; // canonical pairKey
+  win: number;
+  loss: number;
+  /** 0〜1。試合数が少ないほど 0.5 に寄る勝率。 */
+  score: number;
+}
+
+/** 補正した勝率の高い順。同点なら試合数の多いペアを上にする。 */
+export function pairStandings(pair: ReadonlyMap<string, PairWinRate>): PairStanding[] {
+  return [...pair.entries()]
+    .map(([key, { win, loss }]): PairStanding => ({
+      key,
+      win,
+      loss,
+      score: (win + PAIR_PRIOR_WINS) / (win + loss + PAIR_PRIOR_WINS + PAIR_PRIOR_LOSSES),
+    }))
+    .sort((a, b) => b.score - a.score || (b.win + b.loss) - (a.win + a.loss));
 }

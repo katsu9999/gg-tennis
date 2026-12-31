@@ -95,6 +95,23 @@ describe("RankingPage", () => {
     expect(items[2]!.textContent).toContain("山本");
   });
 
+  it("規定試合数に届かない人は順位なしで参考欄に出る", () => {
+    const before = rs.ranking.value;
+    rs.ranking.value = {
+      ...(before as object),
+      elo: new Map([[1, 1700], [2, 1600], [3, 1450]]),
+      record: new Map([[1, { win: 6, loss: 0 }], [2, { win: 20, loss: 20 }], [3, { win: 5, loss: 15 }]]),
+    };
+    const { getByTestId } = render(<RankingPage />);
+    const ranked = getByTestId("ranking-elo");
+    expect(ranked.textContent).not.toContain("佐藤");
+    expect(ranked.querySelectorAll("li")[0]!.textContent).toContain("山本");
+    expect(getByTestId("ranking-elo-unranked").textContent).toContain("佐藤");
+    expect(getByTestId("ranking-elo-unranked").textContent).toContain("あと4試合");
+    expect(getByTestId("ranking-elo-rule").textContent).toContain("10試合以上");
+    rs.ranking.value = before;
+  });
+
   it("clicking the pair tab shows pair winrates", () => {
     const { getByTestId } = render(<RankingPage />);
     fireEvent.click(getByTestId("tab-pair"));
